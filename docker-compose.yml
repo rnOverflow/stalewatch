@@ -3,6 +3,13 @@ name: stalewatch
 services:
   app:
     build: .
+    ports:
+      - "127.0.0.1:${STALEWATCH_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/snapshot', timeout=2)"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
     volumes:
       - .:/app
     environment:

@@ -169,3 +169,18 @@ async def test_start_works_after_a_failed_start(sim, db):
     await sim.start("versioned")
     await asyncio.sleep(0.2)
     assert traffic_loops() == [sim._traffic] and sim.snapshot()["error"] is None
+
+
+async def test_checker_bug_shows_no_figure_and_keeps_checking(sim, monkeypatch):
+    async def broken(*args):
+        raise KeyError(3)
+
+    await sim.start("versioned")
+    await asyncio.sleep(0.2)
+    monkeypatch.setattr("app.sim.check", broken)
+    await asyncio.sleep(0.7)
+    snap = sim.snapshot()
+    assert snap["consistent_pct"] is None and snap["stale"] == [] and "KeyError" in snap["error"]
+    monkeypatch.undo()
+    await asyncio.sleep(0.7)
+    assert sim.snapshot()["error"] is None

@@ -1,4 +1,10 @@
+import asyncio
+
 import asyncpg
+
+# A frozen server makes operations fail rather than hang.
+TIMEOUT = 1.0  # connect and acquire; the acquire timeout also bounds the release
+QUERY_TIMEOUT = 2.0
 
 SCHEMA = """
 DROP TABLE IF EXISTS items, outbox;
@@ -14,42 +20,59 @@ class Db:
         self.pool = None
 
     async def connect(self):
-        self.pool = await asyncpg.create_pool(self.dsn)
+        self.pool = await asyncpg.create_pool(self.dsn, timeout=TIMEOUT, command_timeout=QUERY_TIMEOUT)
+
+    def _acquire(self):
+        if self.pool is None:
+            raise ConnectionError("not connected to Postgres")
+        return self.pool.acquire(timeout=TIMEOUT)
+
+    # No explicit transactions: rolling one back after a timeout waits, unbounded, for a
+    # frozen server to acknowledge the cancel. Each statement below is atomic by itself.
 
     async def reset(self):
-        async with self.pool.acquire() as con, con.transaction():
+        if self.pool is None:  # Postgres was down at startup
+            await self.connect()
+        async with self._acquire() as con:
+            # Sent as one message, which Postgres runs as one transaction.
             await con.execute(SCHEMA)
 
     async def get(self, key: int) -> tuple[int, str]:
-        row = await self.pool.fetchrow("SELECT version, value FROM items WHERE key = $1", key)
+        async with self._acquire() as con:
+            row = await con.fetchrow("SELECT version, value FROM items WHERE key = $1", key)
         return row["version"], row["value"]
 
     async def write(self, key: int, value: str, outbox: bool) -> int:
-        async with self.pool.acquire() as con, con.transaction():
-            version = await con.fetchval(
+        async with self._acquire() as con:
+            return await con.fetchval(
+                "WITH updated AS ("
                 "UPDATE items SET value = $2, version = version + 1, updated_at = clock_timestamp() "
-                "WHERE key = $1 RETURNING version",
-                key, value,
+                "WHERE key = $1 RETURNING key, version), "
+                "queued AS (INSERT INTO outbox (key, version) SELECT key, version FROM updated WHERE $3) "
+                "SELECT version FROM updated",
+                key, value, outbox,
             )
-            if outbox:
-                await con.execute("INSERT INTO outbox (key, version) VALUES ($1, $2)", key, version)
-        return version
 
     async def all_items(self) -> dict[int, tuple[int, float]]:
-        # The acquire timeout also bounds the release. Without it, a cancelled query on an
-        # unresponsive server waits forever for Postgres to acknowledge the cancel.
-        async with self.pool.acquire(timeout=1.0) as con:
+        async with self._acquire() as con:
             rows = await con.fetch(
                 "SELECT key, version, extract(epoch FROM clock_timestamp() - updated_at)::float8 AS age FROM items"
             )
         return {r["key"]: (r["version"], r["age"]) for r in rows}
 
     async def pending(self) -> list[tuple[int, int, int]]:
-        rows = await self.pool.fetch("SELECT id, key, version FROM outbox ORDER BY id")
+        async with self._acquire() as con:
+            rows = await con.fetch("SELECT id, key, version FROM outbox ORDER BY id")
         return [tuple(r) for r in rows]
 
     async def ack(self, id: int):
-        await self.pool.execute("DELETE FROM outbox WHERE id = $1", id)
+        async with self._acquire() as con:
+            await con.execute("DELETE FROM outbox WHERE id = $1", id)
 
     async def close(self):
-        await self.pool.close()
+        if self.pool is None:
+            return
+        try:
+            await asyncio.wait_for(self.pool.close(), TIMEOUT)
+        except TimeoutError:
+            pass  # asyncpg terminates the pool when close() is cancelled

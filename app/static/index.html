@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stalewatch</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: dark;
+    --page: #111111; --surface: #191919; --line: #2e2e2e;
+    --text: #efefef; --muted: #9c9c9c;
+    --good: #0aac23; --bad: #dc3c3d; --series: #338ced;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 32px; background: var(--page); color: var(--text);
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+    min-height: 100vh; display: flex; flex-direction: column; gap: 16px;
+  }
+  header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 28px; letter-spacing: -0.02em; }
+  header p { margin: 0; color: var(--muted); }
+  .controls { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+  button {
+    font: inherit; font-weight: 600; color: var(--text); background: var(--surface);
+    border: 1px solid var(--line); border-radius: 8px; padding: 10px 18px; cursor: pointer;
+  }
+  button:hover:enabled { border-color: var(--muted); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .strategies { display: flex; }
+  .strategies button { border-radius: 0; margin-left: -1px; min-width: 112px; }
+  .strategies button:first-child { border-radius: 8px 0 0 8px; margin-left: 0; }
+  .strategies button:last-child { border-radius: 0 8px 8px 0; }
+  .strategies button[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--page); }
+  #chaos { min-width: 172px; border-color: var(--bad); }
+  #chaos[aria-pressed="true"] { background: var(--bad); }
+  fieldset { border: 0; margin: 0; padding: 0; display: flex; gap: 16px; align-items: center; }
+  legend { float: left; margin-right: 16px; color: var(--muted); }
+  label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  input { width: 17px; height: 17px; margin: 0; accent-color: var(--bad); }
+  #reset { margin-left: auto; }
+  #message {
+    visibility: hidden; margin: 0; padding: 10px 16px; border-radius: 8px;
+    border: 1px solid var(--bad); background: #2a1515; font-weight: 600;
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  }
+  #message.shown { visibility: visible; }
+  main { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 32px; align-items: stretch; }
+  #grid {
+    --size: clamp(320px, min(100vh - 230px, 52vw), 820px);
+    width: var(--size); height: var(--size);
+    display: grid; grid-template: repeat(10, 1fr) / repeat(10, 1fr); gap: 6px;
+  }
+  .cell {
+    border-radius: 6px; background: var(--good);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: clamp(12px, 2.2vh, 22px); color: #ffffff;
+  }
+  .cell.stale { background: var(--bad); }
+  #grid.unknown .cell { background: var(--line); }
+  .side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  .tile, .chart { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; }
+  .tile span, h2 { color: var(--muted); font-size: 16px; font-weight: 500; margin: 0; }
+  .tile strong { display: block; font-size: clamp(32px, 4.2vw, 64px); line-height: 1.15; white-space: nowrap; }
+  .tile strong.bad { color: #ff6b6c; }
+  .chart { flex: 1; display: flex; flex-direction: column; gap: 8px; min-height: 260px; }
+  .plot { flex: 1; position: relative; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  @media (max-width: 900px) {
+    main { grid-template-columns: minmax(0, 1fr); }
+    #grid { --size: min(100%, 92vw); height: auto; aspect-ratio: 1; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Stalewatch</h1>
+  <p>100 cached keys. A square turns red when its cache entry is older than the database for more than 3 s.</p>
+</header>
+
+<div class="controls">
+  <div class="strategies" role="group" aria-label="Strategy">
+    <button type="button" data-strategy="naive" aria-pressed="false">Naive</button>
+    <button type="button" data-strategy="expiry" aria-pressed="false">Expiry</button>
+    <button type="button" data-strategy="versioned" aria-pressed="false">Versioned</button>
+  </div>
+  <button type="button" id="chaos" aria-pressed="false">Unleash chaos</button>
+  <fieldset>
+    <legend>Faults</legend>
+    <label><input type="checkbox" value="fill" checked>fill</label>
+    <label><input type="checkbox" value="delay" checked>delay</label>
+    <label><input type="checkbox" value="reorder" checked>reorder</label>
+    <label><input type="checkbox" value="drop" checked>drop</label>
+  </fieldset>
+  <button type="button" id="reset">Reset</button>
+</div>
+
+<p id="message" role="alert">&nbsp;</p>
+
+<main>
+  <div id="grid" class="unknown" role="img" aria-label="No data yet"></div>
+  <div class="side">
+    <div class="tiles">
+      <div class="tile"><span>Stale now</span><strong id="stale">--</strong></div>
+      <div class="tile"><span>Consistent</span><strong id="consistent">--</strong></div>
+      <div class="tile"><span>Reads</span><strong id="reads">--</strong></div>
+    </div>
+    <div class="chart">
+      <h2 id="chart-title">Consistency, last 2 minutes</h2>
+      <div class="plot"><canvas id="history" role="img" aria-label="Consistency over the last 2 minutes"></canvas></div>
+    </div>
+  </div>
+</main>
+
+<script>
+"use strict";
+const POINTS = 240;           // snapshots, one every 0.5 s
+const SILENCE_MS = 3000;      // no snapshot for this long counts as a dropped stream
+const $ = (id) => document.getElementById(id);
+const grid = $("grid"), canvas = $("history"), chaosButton = $("chaos");
+const boxes = [...document.querySelectorAll("input[type=checkbox]")];
+const strategyButtons = [...document.querySelectorAll("[data-strategy]")];
+const cells = Array.from({ length: 100 }, (_, key) => {
+  const cell = grid.appendChild(document.createElement("div"));
+  cell.className = "cell";
+  cell.title = "key " + key;
+  return cell;
+});
+
+let points = [];              // consistent_pct values; null leaves a gap
+let last = null;              // latest snapshot
+let hover = null;             // pointer x over the chart
+let silence;
+
+function showUnknown(message) {
+  grid.className = "unknown";
+  grid.setAttribute("aria-label", "No consistency figure");
+  cells.forEach((cell) => { cell.className = "cell"; cell.textContent = ""; });
+  $("stale").textContent = "--";
+  $("stale").className = "";
+  $("consistent").textContent = "--";
+  $("message").textContent = message || " ";
+  $("message").className = message ? "shown" : "";
+}
+
+function render(snap) {
+  if (last && (snap.strategy !== last.strategy || snap.reads < last.reads)) points = [];  // new run
+  last = snap;
+
+  const known = !snap.error && snap.consistent_pct !== null;
+  if (known) {
+    const stale = new Set(snap.stale);
+    grid.className = "";
+    grid.setAttribute("aria-label", stale.size + " of 100 keys stale");
+    cells.forEach((cell, key) => {
+      cell.className = stale.has(key) ? "cell stale" : "cell";
+      cell.textContent = stale.has(key) ? key : "";
+    });
+    $("stale").textContent = stale.size;
+    $("stale").className = stale.size ? "bad" : "";
+    $("consistent").textContent = snap.consistent_pct + "%";
+    $("message").textContent = " ";
+    $("message").className = "";
+  } else {
+    showUnknown(snap.error);
+  }
+  $("reads").textContent = snap.reads.toLocaleString("en-US");
+
+  for (const button of strategyButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.strategy === snap.strategy));
+  }
+  if (snap.faults.length) boxes.forEach((box) => { box.checked = snap.faults.includes(box.value); });
+  renderChaosButton(snap.faults.length > 0);
+
+  points.push(known ? snap.consistent_pct : null);
+  if (points.length > POINTS) points.shift();
+  draw();
+}
+
+function selected() {
+  return boxes.filter((box) => box.checked).map((box) => box.value);
+}
+
+function renderChaosButton(on) {
+  chaosButton.textContent = on ? "Stop chaos" : "Unleash chaos";
+  chaosButton.setAttribute("aria-pressed", String(on));
+  chaosButton.disabled = !on && selected().length === 0;
+}
+
+function chaosOn() {
+  return chaosButton.getAttribute("aria-pressed") === "true";
+}
+
+async function post(path, body) {
+  try {
+    const response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: body && JSON.stringify(body),
+    });
+    if (!response.ok) console.warn(path, response.status);  // the next snapshot carries the reason
+  } catch {
+    showUnknown("Cannot reach the server");
+  }
+}
+
+async function setFaults(faults) {
+  renderChaosButton(faults.length > 0);
+  await post("/chaos", { faults });
+}
+
+chaosButton.addEventListener("click", () => setFaults(chaosOn() ? [] : selected()));
+for (const box of boxes) {
+  box.addEventListener("change", () => (chaosOn() ? setFaults(selected()) : renderChaosButton(false)));
+}
+for (const button of strategyButtons) {
+  button.addEventListener("click", () => { points = []; post("/strategy", { name: button.dataset.strategy }); });
+}
+$("reset").addEventListener("click", () => { points = []; post("/reset"); });
+
+function draw() {
+  const { width, height } = canvas.getBoundingClientRect();
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = width * ratio;
+  canvas.height = height * ratio;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(ratio, ratio);
+
+  const style = getComputedStyle(document.documentElement);
+  const color = (name) => style.getPropertyValue(name).trim();
+  const left = 48, right = width - 12, top = 10, bottom = height - 26;
+  // The floor drops with the data, so a few stale keys stay visible as a dip.
+  const floor = Math.floor(Math.min(80, ...points.filter((v) => v !== null)) / 20) * 20;
+  const x = (i) => left + (right - left) * (POINTS - points.length + i) / (POINTS - 1);
+  const y = (v) => bottom - (bottom - top) * (v - floor) / (100 - floor);
+
+  ctx.font = "14px system-ui, sans-serif";
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = color("--line");
+  ctx.fillStyle = color("--muted");
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "right";
+  for (let step = 0; step <= 4; step++) {
+    const value = floor + (100 - floor) * step / 4;
+    ctx.beginPath();
+    ctx.moveTo(left, y(value));
+    ctx.lineTo(right, y(value));
+    ctx.stroke();
+    ctx.fillText(value + "%", left - 8, y(value));
+  }
+  ctx.textBaseline = "alphabetic";
+  ctx.textAlign = "left";
+  ctx.fillText("2 min ago", left, height - 6);
+  ctx.textAlign = "right";
+  ctx.fillText("now", right, height - 6);
+
+  ctx.strokeStyle = color("--series");
+  ctx.lineWidth = 2.5;
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  let pen = false;
+  points.forEach((value, i) => {
+    if (value === null) { pen = false; return; }
+    if (pen) ctx.lineTo(x(i), y(value)); else ctx.moveTo(x(i), y(value));
+    pen = true;
+  });
+  ctx.stroke();
+
+  if (hover === null) return;
+  const i = Math.round((hover - left) / (right - left) * (POINTS - 1)) - (POINTS - points.length);
+  if (i < 0 || i >= points.length || points[i] === null) return;
+  const ago = Math.round((points.length - 1 - i) / 2);
+  ctx.strokeStyle = color("--muted");
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x(i), top);
+  ctx.lineTo(x(i), bottom);
+  ctx.stroke();
+  ctx.fillStyle = color("--series");
+  ctx.beginPath();
+  ctx.arc(x(i), y(points[i]), 4, 0, 2 * Math.PI);
+  ctx.fill();
+  ctx.fillStyle = color("--text");
+  ctx.textAlign = x(i) > width / 2 ? "right" : "left";
+  ctx.fillText(points[i] + "%, " + ago + " s ago", x(i) + (x(i) > width / 2 ? -8 : 8), bottom - 10);
+}
+
+canvas.addEventListener("pointermove", (event) => { hover = event.offsetX; draw(); });
+canvas.addEventListener("pointerleave", () => { hover = null; draw(); });
+new ResizeObserver(draw).observe(canvas);
+
+function lost() {
+  showUnknown("Connection to the server lost");
+}
+
+const events = new EventSource("/events");
+events.onmessage = (event) => {
+  clearTimeout(silence);
+  silence = setTimeout(lost, SILENCE_MS);
+  render(JSON.parse(event.data));
+};
+events.onerror = () => { clearTimeout(silence); lost(); };
+</script>
+</body>
+</html>

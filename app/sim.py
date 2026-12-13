@@ -59,11 +59,13 @@ class Sim:
             chaos = Chaos(self.seed)
             chaos.faults = self.chaos.faults
             self.chaos = chaos
+            store = "Postgres"
             try:
                 await self.db.reset()
+                store = "Redis"
                 await self.cache.flush()
             except Exception as error:
-                self._error = f"reset failed: {error}"
+                self._error = f"reset failed, {store}: {str(error) or type(error).__name__}"
                 raise
             run = make(strategy, self.db, self.cache, chaos)
             self._traffic = asyncio.create_task(self._generate(run))
@@ -160,6 +162,13 @@ class Sim:
 
     async def _watch(self):
         while True:
-            self._stale = await check(self.db, self.cache)
-            self._error = "Postgres or Redis unreachable" if self._stale is None else None
+            try:
+                self._stale = await check(self.db, self.cache)
+                self._error = "Postgres or Redis unreachable" if self._stale is None else None
+            except Exception as error:
+                # A dead checker would leave the last figure, possibly all green, on screen.
+                message = f"checker failed: {error!r}"
+                if message != self._error:
+                    log.exception("checker failed")
+                self._stale, self._error = None, message
             await asyncio.sleep(CHECK_INTERVAL)
