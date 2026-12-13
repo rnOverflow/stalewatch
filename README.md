@@ -3,21 +3,34 @@
 Break a cache on purpose, watch it go stale, then watch a versioned strategy hold under the same
 chaos. A live dashboard over Postgres and Redis, in Python (FastAPI, asyncio).
 
-## Demo
+## Problem statement
 
-[![Watch the demo video](docs/media/04-naive.png)](docs/media/stalewatch-demo.mp4)
+> Deleting a cache key after a write is not enough. A late, reordered or lost message can leave the
+> cache wrong indefinitely, with no error. Can we cause that on purpose, detect it, and survive it?
 
-[Watch the video](docs/media/stalewatch-demo.mp4) (105 s, no sound).
+This wording is this project's own framing of the problem below.
 
-| | |
-|---|---|
-| **The problem**<br>![The problem](docs/media/01-problem.png) | **How it works**<br>![How it works](docs/media/02-how-it-works.png) |
-| **The four faults**<br>![The four faults](docs/media/03-faults.png) | **Naive under chaos**<br>![Naive under chaos](docs/media/04-naive.png) |
-| **Expiry under chaos**<br>![Expiry under chaos](docs/media/05-expiry.png) | **Versioned under chaos**<br>![Versioned under chaos](docs/media/06-versioned.png) |
-| **How versioned solves it**<br>![How versioned solves it](docs/media/07-fix.png) | **Redis stopped: no figure**<br>![Redis stopped: no figure](docs/media/08-redis-down.png) |
-| **Results**<br>![Results](docs/media/09-results.png) | **Tests**<br>![Tests](docs/media/10-tests.png) |
+## Where it comes from
 
-## The problem
+- **Source:** Meta Engineering, [Cache made consistent](https://engineering.fb.com/2022/06/08/core-infra/cache-made-consistent/),
+  by Lu Pan, 8 June 2022.
+- **How it was picked:** from a shortlist of real problems in the Netflix, Anthropic and Meta
+  engineering blogs, chosen because it can be built in a week and broken on purpose, in the spirit
+  of Netflix's Chaos Monkey.
+
+## The problem Meta faced
+
+Meta runs very large caches (TAO and Memcache). A cache fill that reads an old value can arrive
+after the update that replaced it, and overwrite the newer value. The cache then disagrees with the
+database indefinitely, which to a user can look like lost data. The post's example is messages for
+one person ending up in two different regions.
+
+Their answer, as the post describes it: measure inconsistency with a separate service (Polaris),
+trace cache changes to find the root cause, and fix the bugs found. It reports that TAO's
+consistency improved from 99.9999% to 99.99999999% over the years. It also discusses version fields
+to stop old data overwriting new, and notes that they fail if the newer entry has been evicted.
+
+## The race, reproduced here
 
 "Delete the cache key after you write" is not enough. A slow cache fill can land *after* the
 delete and put the old value back:
@@ -38,9 +51,43 @@ sequenceDiagram
 
 A dropped delete ends the same way. Nothing errors, and readers keep getting old data.
 
-The problem, and the idea of a service that measures it, come from Meta's
-[Cache made consistent](https://engineering.fb.com/2022/06/08/core-infra/cache-made-consistent/).
-Stalewatch borrows only the idea of their checker, Polaris, not its design.
+This is a variation of the post's example: there the writer's update sets the new value in the cache,
+here it deletes the key.
+
+## How this project solves it
+
+| Problem | What the Versioned strategy does |
+|---|---|
+| A late fill puts an old value back | Every entry carries a version, and an older version cannot overwrite a newer one |
+| A delete leaves no version to compare against | Invalidation leaves a versioned marker (a tombstone, 60 s) instead of deleting |
+| An invalidation message is lost | The write and its message are saved together in a database outbox, and retried until delivered |
+| Nobody notices stale data | A checker compares the cache with the database every 0.5 s and the dashboard shows each stale key |
+
+## What comes from Meta and what is ours
+
+| Part | Origin |
+|---|---|
+| The stale-cache race, and using versions against it | Meta's post |
+| A separate consistency checker | Inspired by Polaris, much simpler: it scans 100 keys and allows 3 s |
+| Tombstones, the retrying outbox | This project's design |
+| The four faults, the three-way comparison, the dashboard | This project |
+
+This is a small simulation on one machine. It does not measure Meta's systems, reproduce the
+specific production bug in the post, or implement Meta's tracing.
+
+## Demo
+
+[![Watch the demo video](docs/media/04-naive.png)](docs/media/stalewatch-demo.mp4)
+
+[Watch the video](docs/media/stalewatch-demo.mp4) (105 s, no sound).
+
+| | |
+|---|---|
+| **The problem**<br>![The problem](docs/media/01-problem.png) | **How it works**<br>![How it works](docs/media/02-how-it-works.png) |
+| **The four faults**<br>![The four faults](docs/media/03-faults.png) | **Naive under chaos**<br>![Naive under chaos](docs/media/04-naive.png) |
+| **Expiry under chaos**<br>![Expiry under chaos](docs/media/05-expiry.png) | **Versioned under chaos**<br>![Versioned under chaos](docs/media/06-versioned.png) |
+| **How versioned solves it**<br>![How versioned solves it](docs/media/07-fix.png) | **Redis stopped: no figure**<br>![Redis stopped: no figure](docs/media/08-redis-down.png) |
+| **Results**<br>![Results](docs/media/09-results.png) | **Tests**<br>![Tests](docs/media/10-tests.png) |
 
 ## Run it
 
