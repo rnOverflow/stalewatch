@@ -1,6 +1,9 @@
 import asyncio
+import logging
 import random
 from typing import Awaitable, Callable, Coroutine
+
+log = logging.getLogger(__name__)
 
 
 class Chaos:
@@ -45,8 +48,14 @@ class Chaos:
     def spawn(self, coro: Coroutine) -> asyncio.Task:
         task = asyncio.create_task(coro)
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(self._done)
         return task
+
+    def _done(self, task: asyncio.Task):
+        self._tasks.discard(task)
+        # Retrieve a failed send, or asyncio reports each one as never retrieved.
+        if not task.cancelled() and task.exception():
+            log.debug("message not sent: %r", task.exception())
 
     async def drain(self):
         while self._tasks:
