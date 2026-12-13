@@ -36,9 +36,12 @@ class Db:
         return version
 
     async def all_items(self) -> dict[int, tuple[int, float]]:
-        rows = await self.pool.fetch(
-            "SELECT key, version, extract(epoch FROM clock_timestamp() - updated_at)::float8 AS age FROM items"
-        )
+        # The acquire timeout also bounds the release. Without it, a cancelled query on an
+        # unresponsive server waits forever for Postgres to acknowledge the cancel.
+        async with self.pool.acquire(timeout=1.0) as con:
+            rows = await con.fetch(
+                "SELECT key, version, extract(epoch FROM clock_timestamp() - updated_at)::float8 AS age FROM items"
+            )
         return {r["key"]: (r["version"], r["age"]) for r in rows}
 
     async def pending(self) -> list[tuple[int, int, int]]:

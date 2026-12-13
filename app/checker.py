@@ -20,7 +20,7 @@ async def check(db: Db, cache: Cache, grace: float = 3.0) -> list[int] | None:
             # One at a time: concurrent gets would use up the client's 100 connections.
             entries = {key: await cache.get(key) for key in KEYS}
             items = await db.all_items()
-    except (RedisError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
+    except (RedisError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
         return None
     stale = []
     for key, entry in entries.items():
