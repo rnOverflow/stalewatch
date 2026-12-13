@@ -22,7 +22,10 @@ def _ms(ttl: float | None) -> int | None:
 
 class Cache:
     def __init__(self, url: str):
-        self.redis = Redis.from_url(url, decode_responses=True)
+        # Above everything that can be in flight at once (see sim.MAX_READS and MAX_WRITES, plus
+        # burst reads, chaos sends, relay deliveries and the checker). The default of 100 is not,
+        # and the checker then reports Redis unreachable while it is fine.
+        self.redis = Redis.from_url(url, decode_responses=True, max_connections=1000)
         self._set_if_newer = self.redis.register_script(SET_IF_NEWER)
 
     async def get(self, key: int) -> dict | None:
