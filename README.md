@@ -3,6 +3,20 @@
 Break a cache on purpose, watch it go stale, then watch a versioned strategy hold under the same
 chaos. A live dashboard over Postgres and Redis, in Python (FastAPI, asyncio).
 
+## Demo
+
+[![Watch the demo video](docs/media/04-naive.png)](docs/media/stalewatch-demo.mp4)
+
+[Watch the video](docs/media/stalewatch-demo.mp4) (105 s, no sound).
+
+| | |
+|---|---|
+| **The problem**<br>![The problem](docs/media/01-problem.png) | **How it works**<br>![How it works](docs/media/02-how-it-works.png) |
+| **The four faults**<br>![The four faults](docs/media/03-faults.png) | **Naive under chaos**<br>![Naive under chaos](docs/media/04-naive.png) |
+| **Expiry under chaos**<br>![Expiry under chaos](docs/media/05-expiry.png) | **Versioned under chaos**<br>![Versioned under chaos](docs/media/06-versioned.png) |
+| **How versioned solves it**<br>![How versioned solves it](docs/media/07-fix.png) | **Redis stopped: no figure**<br>![Redis stopped: no figure](docs/media/08-redis-down.png) |
+| **Results**<br>![Results](docs/media/09-results.png) | **Tests**<br>![Tests](docs/media/10-tests.png) |
+
 ## The problem
 
 "Delete the cache key after you write" is not enough. A slow cache fill can land *after* the
@@ -66,7 +80,7 @@ Output of `make report`: each strategy for 60 s, all four faults on, seed 1.
 | Strategy | Peak stale keys | Average consistent | Stale after drain |
 |---|---:|---:|---:|
 | naive | 24 | 83.8% | 20 |
-| expiry | 10 | 96.7% | 1 |
+| expiry | 9 | 96.3% | 2 |
 | versioned | 0 | 100.0% | 0 |
 
 - **Stale** means the cache holds an older version than the database and that write is more than
@@ -114,6 +128,8 @@ and `sim.py`.
 ## Limits
 
 - Faults are simulated inside one process, not on a real network.
+- On a busy machine a store call can exceed its 1 to 2 s time limit. The dashboard then briefly shows
+  "unreachable", and `make report` stops with that error; run it again.
 - One Redis node: no replication, failover or sharding.
 - The design assumes Redis does not lose or roll back data partially: an old snapshot or a restored
   replica would bring back old values that stay until the key is written again.
