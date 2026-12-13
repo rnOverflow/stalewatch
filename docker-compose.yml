@@ -36,6 +36,8 @@ services:
 
   redis:
     image: redis:7-alpine
+    # No persistence: a restart gives an empty cache, never an old snapshot.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 1s

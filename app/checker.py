@@ -14,12 +14,15 @@ TIMEOUT = 2.0
 
 async def check(db: Db, cache: Cache, grace: float = 3.0) -> list[int] | None:
     """Stale keys, or None if either store is unreachable."""
+    loop = asyncio.get_running_loop()
     try:
         async with asyncio.timeout(TIMEOUT):
             # Cache first, so a write between the two reads looks fresh, not stale.
-            # One at a time: concurrent gets would use up the client's 100 connections.
+            # One at a time: concurrent gets would take 100 of the pool's connections from traffic.
+            start = loop.time()
             entries = {key: await cache.get(key) for key in KEYS}
             items = await db.all_items()
+            elapsed = loop.time() - start
     except (RedisError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
         return None
     stale = []
@@ -27,6 +30,7 @@ async def check(db: Db, cache: Cache, grace: float = 3.0) -> list[int] | None:
         if entry is None or entry.get("tomb"):
             continue
         version, age = items[key]
-        if entry["v"] < version and age > grace:
+        # `age` is taken after the cache reads, so discount the time they took.
+        if entry["v"] < version and age - elapsed > grace:
             stale.append(key)
     return stale

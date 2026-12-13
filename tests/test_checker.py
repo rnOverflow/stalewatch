@@ -9,6 +9,7 @@ from app.db import Db
 async def test_old_version_after_grace_is_stale(db, cache):
     await cache.set(1, {"v": 1, "value": "item-1"})
     await db.write(1, "new", outbox=False)
+    await asyncio.sleep(0.05)  # older than the round trips that check() discounts
     assert await check(db, cache, grace=0) == [1]
 
 
@@ -16,6 +17,19 @@ async def test_fresh_write_not_reported(db, cache):
     await cache.set(1, {"v": 1, "value": "item-1"})
     await db.write(1, "new", outbox=False)
     assert await check(db, cache) == []
+
+
+async def test_write_during_slow_check_not_reported(db, cache):
+    class SlowCache:
+        async def get(self, key):
+            entry = await cache.get(key)
+            if key == 2:  # key 1 has been read, the database has not
+                await db.write(1, "new", outbox=False)
+                await asyncio.sleep(0.5)
+            return entry
+
+    await cache.set(1, {"v": 1, "value": "item-1"})
+    assert await check(db, SlowCache(), grace=0.2) == []
 
 
 async def test_missing_and_tombstone_consistent(db, cache):

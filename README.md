@@ -54,7 +54,7 @@ and keeps your fault settings.
 |---|---|
 | Naive | Read through the cache. Delete the key after a write. |
 | Expiry | Naive, plus a 10 s TTL on every fill. Staleness is bounded, not prevented. |
-| Versioned | A cache write applies only if its version is newer. Invalidation leaves a versioned tombstone (60 s), so a late fill has something to lose against. Invalidations go through a database outbox and are retried until delivered. |
+| Versioned | A cache write applies only if its version is newer, or if it is a value replacing a tombstone of the same version. Invalidation leaves a versioned tombstone (60 s), so a late fill has something to lose against. Invalidations go through a database outbox and are retried until delivered. |
 
 Versioning handles late and reordered messages. It cannot handle a message that never arrives,
 which is what the outbox is for.
@@ -86,8 +86,10 @@ Output of `make report`: each strategy for 60 s, all four faults on, seed 1.
   |---|---|
   | `fill` | Pause up to 0.5 s between reading the database and filling the cache |
   | `delay` | Hold an invalidation up to 0.5 s |
-  | `reorder` | Hold an invalidation until the next one has been sent (0.5 s at most) |
+  | `reorder` | Hold every other invalidation: each held one waits until the next, for any key, has been sent (0.5 s at most) |
   | `drop` | Lose an invalidation, with probability 0.3 |
+
+  `delay` and `reorder` can stack, holding one message for up to 1.0 s.
 
 - **Same conditions:** every strategy gets identical traffic and fault probabilities from the same
   seed. That does not mean each write meets the same fault: the versioned strategy retries, and
@@ -113,6 +115,8 @@ and `sim.py`.
 
 - Faults are simulated inside one process, not on a real network.
 - One Redis node: no replication, failover or sharding.
+- The design assumes Redis does not lose or roll back data partially: an old snapshot or a restored
+  replica would bring back old values that stay until the key is written again.
 - Only cache fills and invalidations are disturbed, and only invalidations are ever lost.
 - Versioned is not strong consistency. A read can still return the old value until the tombstone
   arrives, and the checker ignores anything younger than 3 s.
