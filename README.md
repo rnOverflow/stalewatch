@@ -14,9 +14,6 @@ This wording is this project's own framing of the problem below.
 
 - **Source:** Meta Engineering, [Cache made consistent](https://engineering.fb.com/2022/06/08/core-infra/cache-made-consistent/),
   by Lu Pan, 8 June 2022.
-- **How it was picked:** from a shortlist of real problems in the Netflix, Anthropic and Meta
-  engineering blogs, chosen because it can be built in a week and broken on purpose, in the spirit
-  of Netflix's Chaos Monkey.
 
 ## The problem Meta faced
 
