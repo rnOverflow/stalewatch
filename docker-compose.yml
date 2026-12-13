@@ -1,0 +1,36 @@
+name: stalewatch
+
+services:
+  app:
+    build: .
+    volumes:
+      - .:/app
+    environment:
+      DATABASE_URL: postgresql://stalewatch:stalewatch@postgres:5432/stalewatch
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: stalewatch
+      POSTGRES_PASSWORD: stalewatch
+      POSTGRES_DB: stalewatch
+    healthcheck:
+      # TCP, so the temporary server used during first-time init does not count.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "stalewatch"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
