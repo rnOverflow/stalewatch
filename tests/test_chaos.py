@@ -57,3 +57,69 @@ async def test_cancel_stops_pending_work():
     assert task.cancelled()
     await asyncio.sleep(0.1)
     assert sent == []
+
+
+async def test_fills_do_not_change_which_messages_drop():
+    _, send = recorder()
+
+    async def outcomes(fills):
+        chaos = Chaos(max_delay=0, drop_p=0.5)
+        chaos.faults = {"fill", "drop"}
+        results = []
+        for _ in range(20):
+            if fills:
+                await chaos.before_fill(1)
+            results.append(await chaos.deliver(send("a")))
+        return results
+
+    assert await outcomes(fills=False) == await outcomes(fills=True)
+
+
+async def test_cancel_discards_spawned_held_message():
+    sent, send = recorder()
+    chaos = Chaos(max_delay=0.05)
+    chaos.faults = {"reorder"}
+    chaos.spawn(chaos.deliver(send("a")))
+    await asyncio.sleep(0)  # let it be held
+    await chaos.cancel()
+    await asyncio.sleep(0.1)
+    assert sent == []
+
+
+async def test_cancel_discards_awaited_held_message():
+    sent, send = recorder()
+    chaos = Chaos(max_delay=0.05)
+    chaos.faults = {"reorder"}
+    held = asyncio.create_task(chaos.deliver(send("a")))
+    await asyncio.sleep(0)
+    await chaos.cancel()
+    assert await held is False
+    assert sent == []
+
+
+async def test_cancel_discards_released_message_not_yet_sent():
+    sent, send = recorder()
+    chaos = Chaos()
+    chaos.faults = {"reorder"}
+    held = asyncio.create_task(chaos.deliver(send("a")))
+    await asyncio.sleep(0)
+    await chaos.deliver(send("b"))  # releases "a", which has not resumed yet
+    await chaos.cancel()
+    assert await held is False
+    assert sent == ["b"]
+
+
+async def test_cancel_waits_for_held_message_being_sent():
+    sent = []
+
+    async def slow():
+        await asyncio.sleep(0.05)
+        sent.append("a")
+
+    chaos = Chaos(max_delay=0.01)
+    chaos.faults = {"reorder"}
+    held = asyncio.create_task(chaos.deliver(slow))
+    await asyncio.sleep(0.03)  # past max_delay, so the send is under way
+    await chaos.cancel()
+    assert sent == ["a"]
+    assert await held is True
